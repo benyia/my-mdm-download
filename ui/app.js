@@ -17,6 +17,8 @@ const state = {
   scrape: [],
   history: new Array(24).fill(0),
   nodes: new Map(),
+  seenIds: new Set(),
+  booted: false,
 };
 
 /* ---------------- 工具 ---------------- */
@@ -337,9 +339,30 @@ async function onTaskAction(e) {
 
 /* ---------------- 指标 / 事件 ---------------- */
 
+function syncSeenAndAutoOpen(tasks) {
+  if (!state.booted) {
+    tasks.forEach((t) => state.seenIds.add(t.id));
+    state.booted = true;
+    return;
+  }
+  let newestActive = null;
+  for (const t of tasks) {
+    if (!state.seenIds.has(t.id)) {
+      state.seenIds.add(t.id);
+      if (!newestActive && ['queued', 'probing', 'downloading'].includes(t.status)) {
+        newestActive = t;
+      }
+    }
+  }
+  if (newestActive) {
+    openDetailModal(newestActive.id);
+  }
+}
+
 async function refresh() {
   try {
     state.tasks = await invoke('list_tasks');
+    syncSeenAndAutoOpen(state.tasks);
     renderTasks();
   } catch (e) {
     console.warn(e);
@@ -349,6 +372,7 @@ async function refresh() {
 async function initEvents() {
   await listen('tasks', (evt) => {
     state.tasks = evt.payload;
+    syncSeenAndAutoOpen(state.tasks);
     renderTasks();
   });
   await listen('completed', (evt) => {
