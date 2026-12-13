@@ -56,14 +56,18 @@ pub struct Task {
     pub error: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
-    /// manual | browser | scrape | ftp
+    /// manual | browser | scrape | ftp | hls
     pub source: String,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub is_ftp: bool,
     #[serde(default)]
+    pub is_hls: bool,
+    #[serde(default)]
     pub segment_count: usize,
+    #[serde(default)]
+    pub category: String,
     /// 实时速度（字节/秒），只在内存里，不落盘
     #[serde(skip)]
     pub speed: u64,
@@ -80,6 +84,11 @@ impl Task {
             Some(self.total.saturating_sub(self.downloaded) / self.speed)
         } else {
             None
+        };
+        let cat = if self.category.is_empty() {
+            crate::settings::classify_filename(&self.name).to_string()
+        } else {
+            self.category.clone()
         };
         TaskView {
             id: self.id.clone(),
@@ -105,6 +114,8 @@ impl Task {
             created_at: self.created_at,
             finished_at: self.finished_at,
             source: self.source.clone(),
+            is_hls: self.is_hls,
+            category: cat,
         }
     }
 }
@@ -129,6 +140,8 @@ pub struct TaskView {
     pub created_at: i64,
     pub finished_at: Option<i64>,
     pub source: String,
+    pub is_hls: bool,
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

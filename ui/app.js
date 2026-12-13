@@ -80,6 +80,8 @@ const ICONS = {
   pause: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><rect x="7" y="5" width="3.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2"/></svg>',
   play: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>',
   folder: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  openFile: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>',
+  link: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
   trash: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/></svg>',
   retry: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>',
 };
@@ -103,7 +105,9 @@ function createNode(t) {
       <div class="task-pct"></div>
       <div class="task-actions">
         <button class="icon-btn" data-act="toggle" title="暂停/继续"></button>
-        <button class="icon-btn" data-act="open" title="打开文件">${ICONS.folder}</button>
+        <button class="icon-btn hidden" data-act="refreshUrl" title="刷新下载地址（失效续传）">${ICONS.link}</button>
+        <button class="icon-btn hidden" data-act="openFile" title="打开文件">${ICONS.openFile}</button>
+        <button class="icon-btn" data-act="open" title="打开所在文件夹">${ICONS.folder}</button>
         <button class="icon-btn danger" data-act="remove" title="移除任务">${ICONS.trash}</button>
       </div>
     </div>`;
@@ -128,8 +132,8 @@ function updateNode(el, t) {
   el.querySelector('.task-name').title = t.savePath || t.url;
 
   const badge = el.querySelector('.task-badge');
-  const srcLabel = { browser: '浏览器', scrape: '抓取', ftp: 'FTP', manual: '' }[t.source] || '';
-  const threads = t.supportsRanges && t.segmentCount > 1 ? t.segmentCount + ' 线程' : '单线程';
+  const srcLabel = { browser: '浏览器', scrape: '抓取', ftp: 'FTP', hls: 'HLS流', manual: '' }[t.source] || '';
+  const threads = t.isHls ? 'HLS并发' : (t.supportsRanges && t.segmentCount > 1 ? t.segmentCount + ' 线程' : '单线程');
   const text = [threads, srcLabel].filter(Boolean).join(' · ');
   if (badge.textContent !== text) badge.textContent = text;
 
@@ -180,11 +184,17 @@ function updateNode(el, t) {
   const running = status === 'downloading' || status === 'probing' || status === 'queued';
   toggle.innerHTML = running ? ICONS.pause : (status === 'completed' ? ICONS.retry : ICONS.play);
   toggle.title = running ? '暂停' : (status === 'completed' ? '重新下载' : '继续');
+
+  const openFileBtn = el.querySelector('[data-act="openFile"]');
+  if (openFileBtn) openFileBtn.classList.toggle('hidden', status !== 'completed');
+  const refreshBtn = el.querySelector('[data-act="refreshUrl"]');
+  if (refreshBtn) refreshBtn.classList.toggle('hidden', !(status === 'paused' || status === 'error'));
 }
 
 function visible(t) {
   if (state.filter === 'active' && !['downloading', 'probing', 'queued', 'paused', 'error'].includes(t.status)) return false;
   if (state.filter === 'done' && t.status !== 'completed') return false;
+  if (['Video', 'Compressed', 'Programs', 'Documents'].includes(state.filter) && t.category !== state.filter) return false;
   if (state.query) {
     const q = state.query.toLowerCase();
     if (!t.name.toLowerCase().includes(q) && !t.url.toLowerCase().includes(q)) return false;
@@ -277,6 +287,10 @@ async function onTaskAction(e) {
       }
     } else if (act === 'open') {
       await invoke('open_task', { id });
+    } else if (act === 'openFile') {
+      await invoke('open_file', { id });
+    } else if (act === 'refreshUrl') {
+      openRefreshModal(task);
     } else if (act === 'remove') {
       const del = task.status === 'completed'
         ? confirm('同时删除已下载的文件？')
@@ -312,6 +326,56 @@ async function initEvents() {
     const t = state.tasks.find((x) => x.id === evt.payload);
     toast('下载完成：' + (t ? t.name : ''), 'ok');
   });
+  await listen('clipboard-url', (evt) => {
+    if (evt.payload) {
+      openAdd(evt.payload);
+      toast('检测到剪贴板下载链接', 'ok');
+    }
+  });
+  await listen('open-add', () => openAdd());
+  await listen('after-done', (evt) => {
+    if (evt.payload === 'shutdown') {
+      toast('全部任务已完成，系统将在 60 秒后关机（cmd 运行 shutdown /a 可取消）', 'err');
+    }
+  });
+}
+
+/* ---------------- 刷新下载地址 ---------------- */
+
+let refreshTargetId = null;
+
+function openRefreshModal(task) {
+  refreshTargetId = task.id;
+  $('#refresh-task-info').textContent = `任务：${task.name}（已下载 ${fmtBytes(task.downloaded)}）`;
+  $('#refresh-url').value = task.url || '';
+  $('#refresh-referer').value = '';
+  $('#refresh-cookie').value = '';
+  $('#modal-refresh').classList.remove('hidden');
+  setTimeout(() => $('#refresh-url').select(), 60);
+}
+
+function closeRefreshModal() {
+  refreshTargetId = null;
+  $('#modal-refresh').classList.add('hidden');
+}
+
+async function submitRefreshUrl() {
+  if (!refreshTargetId) return;
+  const newUrl = $('#refresh-url').value.trim();
+  if (!newUrl) { toast('请输入新的下载地址', 'err'); return; }
+  try {
+    await invoke('refresh_task_url', {
+      id: refreshTargetId,
+      newUrl,
+      referer: $('#refresh-referer').value.trim() || null,
+      cookie: $('#refresh-cookie').value.trim() || null,
+    });
+    toast('已更新链接并继续下载', 'ok');
+    closeRefreshModal();
+    refresh();
+  } catch (e) {
+    toast(String(e), 'err');
+  }
 }
 
 /* ---------------- 新建下载 ---------------- */
@@ -320,6 +384,10 @@ function openAdd(prefill) {
   $('#add-urls').value = prefill || '';
   if (state.settings) $('#add-dir').value = state.settings.saveDir;
   if (state.settings) $('#add-segments').value = state.settings.maxSegments;
+  if ($('#add-filename')) $('#add-filename').value = '';
+  if ($('#add-referer')) $('#add-referer').value = '';
+  if ($('#add-cookie')) $('#add-cookie').value = '';
+  if ($('#add-ua')) $('#add-ua').value = '';
   $('#modal-add').classList.remove('hidden');
   setTimeout(() => $('#add-urls').focus(), 60);
 }
@@ -341,15 +409,23 @@ async function submitAdd() {
   }
   const dir = $('#add-dir').value.trim();
   const seg = parseInt($('#add-segments').value, 10) || 8;
+  const filename = urls.length === 1 ? ($('#add-filename')?.value.trim() || null) : null;
+  const referer = $('#add-referer')?.value.trim() || null;
+  const cookie = $('#add-cookie')?.value.trim() || null;
+  const userAgent = $('#add-ua')?.value.trim() || null;
+  const customDir = state.settings && dir === state.settings.saveDir ? null : (dir || null);
 
   let ok = 0;
   for (const u of urls) {
     try {
       await invoke('add_download', {
         url: u,
-        saveDir: dir || null,
+        saveDir: customDir,
         segments: seg,
-        filename: null,
+        filename,
+        referer,
+        cookie,
+        userAgent,
       });
       ok++;
     } catch (err) {
@@ -443,6 +519,12 @@ async function loadSettings() {
   $('#set-bridge').checked = !!s.bridgeEnabled;
   $('#set-port').value = s.bridgePort || 17800;
   $('#bridge-port-hint').textContent = s.bridgePort || 17800;
+  if ($('#set-autocat')) $('#set-autocat').checked = !!s.autoCategorize;
+  if ($('#set-proxy')) $('#set-proxy').value = s.proxy || '';
+  if ($('#set-ua')) $('#set-ua').value = s.userAgent || '';
+  if ($('#set-tray')) $('#set-tray').checked = s.minimizeToTray !== false;
+  if ($('#set-clipboard')) $('#set-clipboard').checked = !!s.clipboardWatch;
+  if ($('#set-after-done')) $('#set-after-done').value = s.afterDone || 'none';
   refreshBridge();
 }
 
@@ -455,6 +537,12 @@ async function saveSettings() {
     bridgeEnabled: $('#set-bridge').checked,
     bridgePort: parseInt($('#set-port').value, 10) || 17800,
     timeoutSecs: 30,
+    autoCategorize: !!$('#set-autocat')?.checked,
+    proxy: $('#set-proxy')?.value.trim() || '',
+    userAgent: $('#set-ua')?.value.trim() || '',
+    minimizeToTray: !!$('#set-tray')?.checked,
+    clipboardWatch: !!$('#set-clipboard')?.checked,
+    afterDone: $('#set-after-done')?.value || 'none',
   };
   try {
     state.settings = await invoke('set_settings', { settings });
@@ -502,6 +590,27 @@ function bindUI() {
 
   $('#btn-add').addEventListener('click', () => openAdd());
   $('#btn-add-empty').addEventListener('click', () => openAdd());
+  $('#btn-pause-all')?.addEventListener('click', async () => {
+    const n = await invoke('pause_all');
+    toast(n ? `已暂停 ${n} 个任务` : '没有正在下载的任务');
+    refresh();
+  });
+  $('#btn-resume-all')?.addEventListener('click', async () => {
+    const n = await invoke('resume_all');
+    toast(n ? `已恢复 ${n} 个任务` : '没有可恢复的任务', n ? 'ok' : '');
+    refresh();
+  });
+  $('#btn-clear-done')?.addEventListener('click', async () => {
+    const n = await invoke('clear_completed');
+    toast(n ? `已清理 ${n} 条已完成记录` : '没有已完成记录');
+    refresh();
+  });
+  $('#refresh-close')?.addEventListener('click', closeRefreshModal);
+  $('#refresh-cancel')?.addEventListener('click', closeRefreshModal);
+  $('#refresh-confirm')?.addEventListener('click', submitRefreshUrl);
+  $('#modal-refresh')?.addEventListener('click', (e) => {
+    if (e.target.id === 'modal-refresh') closeRefreshModal();
+  });
   $('#modal-close').addEventListener('click', closeAdd);
   $('#add-cancel').addEventListener('click', closeAdd);
   $('#add-confirm').addEventListener('click', submitAdd);

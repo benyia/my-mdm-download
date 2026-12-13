@@ -1,9 +1,10 @@
 //! 浏览器接管：在本机开一个极轻的 HTTP 服务，
-//! 浏览器扩展 / 书签脚本只要 GET 一下就能把链接丢进下载队列。
+//! 支持 GET /add 和 POST /add（JSON），可透传 Cookie / Referer / User-Agent 等请求头。
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tiny_http::{Header, Response, Server};
+use serde::Deserialize;
+use tiny_http::{Header, Method, Response, Server};
 
 use crate::downloader::Manager;
 
@@ -65,8 +66,29 @@ fn ok_html(req: tiny_http::Request, body: String) {
     let _ = req.respond(resp);
 }
 
-fn handle(req: tiny_http::Request, mgr: &Arc<Manager>) {
-    if req.method() == &tiny_http::Method::Options {
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AddPayload {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    referer: Option<String>,
+    #[serde(default)]
+    cookie: Option<String>,
+    #[serde(default)]
+    user_agent: Option<String>,
+    #[serde(default)]
+    save_dir: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+}
+
+fn handle(mut req: tiny_http::Request, mgr: &Arc<Manager>) {
+    if req.method() == &Method::Options {
         let resp = Response::empty(204)
             .with_header(header("Access-Control-Allow-Origin", "*"))
             .with_header(header("Access-Control-Allow-Methods", "GET,POST,OPTIONS"))
@@ -85,31 +107,68 @@ fn handle(req: tiny_http::Request, mgr: &Arc<Manager>) {
     match path.as_str() {
         "/ping" => ok_json(
             req,
-            r#"{"app":"mdm","ok":true,"version":"0.1.0"}"#.to_string(),
+            r#"{"app":"mdm","ok":true,"version":"0.2.0"}"#.to_string(),
         ),
+        "/status" => {
+            let mgr2 = mgr.clone();
+            let views = tauri::async_runtime::block_on(async move { mgr2.snapshot().await });
+            let active = views.iter().filter(|t| t.status == crate::models::Status::Downloading).count();
+            let speed: u64 = views.iter().map(|t| t.speed).sum();
+            ok_json(
+                req,
+                format!(
+                    r#"{{"ok":true,"version":"0.2.0","active":{},"totalTasks":{},"speed":{}}}"#,
+                    active,
+                    views.len(),
+                    speed
+                ),
+            );
+        }
         "/add" => {
-            let url = params.get("url").cloned().unwrap_or_default();
-            let referer = params.get("referer").cloned().unwrap_or_default();
-            let name = params.get("name").cloned().unwrap_or_default();
+            let mut is_json_resp = params.contains_key("json");
+            let payload = if req.method() == &Method::Post {
+                is_json_resp = true;
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                serde_json::from_str::<AddPayload>(&body).unwrap_or_default()
+            } else {
+                AddPayload {
+                    url: params.get("url").cloned().unwrap_or_default(),
+                    name: params.get("name").cloned().filter(|s| !s.is_empty()),
+                    referer: params.get("referer").cloned().filter(|s| !s.is_empty()),
+                    cookie: params.get("cookie").cloned().filter(|s| !s.is_empty()),
+                    user_agent: params.get("ua").or_else(|| params.get("userAgent")).cloned().filter(|s| !s.is_empty()),
+                    save_dir: params.get("saveDir").cloned().filter(|s| !s.is_empty()),
+                    source: params.get("source").cloned().filter(|s| !s.is_empty()),
+                    headers: Vec::new(),
+                }
+            };
 
-            if url.is_empty() {
+            if payload.url.trim().is_empty() {
                 ok_json(req, r#"{"ok":false,"error":"缺少 url 参数"}"#.to_string());
                 return;
             }
 
-            let mut headers: Vec<(String, String)> = Vec::new();
-            if !referer.is_empty() {
-                headers.push(("Referer".into(), referer));
+            let mut headers = payload.headers;
+            if let Some(r) = payload.referer.filter(|s| !s.trim().is_empty()) {
+                headers.push(("Referer".into(), r));
+            }
+            if let Some(c) = payload.cookie.filter(|s| !s.trim().is_empty()) {
+                headers.push(("Cookie".into(), c));
+            }
+            if let Some(ua) = payload.user_agent.filter(|s| !s.trim().is_empty()) {
+                headers.push(("User-Agent".into(), ua));
             }
 
+            let source = payload.source.unwrap_or_else(|| "browser".to_string());
             let mgr2 = mgr.clone();
             let fut = async move {
                 mgr2.add(
-                    url,
+                    payload.url,
+                    payload.save_dir,
                     None,
-                    None,
-                    if name.is_empty() { None } else { Some(name) },
-                    "browser",
+                    payload.name,
+                    &source,
                     headers,
                 )
                 .await
@@ -118,7 +177,7 @@ fn handle(req: tiny_http::Request, mgr: &Arc<Manager>) {
 
             match res {
                 Ok(v) => {
-                    if params.contains_key("json") {
+                    if is_json_resp {
                         ok_json(
                             req,
                             format!(
@@ -135,7 +194,7 @@ fn handle(req: tiny_http::Request, mgr: &Arc<Manager>) {
             }
         }
         _ => {
-            let resp = Response::from_string("MDM bridge").with_status_code(200);
+            let resp = Response::from_string("MDM bridge v0.2.0").with_status_code(200);
             let _ = req.respond(resp);
         }
     }

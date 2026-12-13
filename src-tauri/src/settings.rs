@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -16,6 +18,18 @@ pub struct Settings {
     pub bridge_port: u16,
     /// 单连接超时秒数
     pub timeout_secs: u64,
+    /// 按文件类型自动分目录归档（类似 IDM 的 Video / Compressed / Programs 等）
+    pub auto_categorize: bool,
+    /// 代理地址，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890，留空直连
+    pub proxy: String,
+    /// 默认 User-Agent
+    pub user_agent: String,
+    /// 点击关闭按钮时最小化到系统托盘
+    pub minimize_to_tray: bool,
+    /// 自动监听剪贴板里的下载链接
+    pub clipboard_watch: bool,
+    /// 全部下载完成后动作：none | open_folder | shutdown
+    pub after_done: String,
 }
 
 impl Default for Settings {
@@ -28,6 +42,12 @@ impl Default for Settings {
             bridge_enabled: true,
             bridge_port: 17800,
             timeout_secs: 30,
+            auto_categorize: false,
+            proxy: String::new(),
+            user_agent: DEFAULT_UA.to_string(),
+            minimize_to_tray: true,
+            clipboard_watch: false,
+            after_done: "none".to_string(),
         }
     }
 }
@@ -43,6 +63,25 @@ pub fn default_download_dir() -> String {
     std::env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| ".".into())
+}
+
+/// 根据文件名判断 IDM 风格分类（同时用作子目录名）
+pub fn classify_filename(name: &str) -> &'static str {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != name)
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "mkv" | "avi" | "mov" | "flv" | "webm" | "ts" | "wmv" | "m4v" | "m3u8" => "Video",
+        "mp3" | "flac" | "wav" | "aac" | "m4a" | "ogg" | "opus" | "wma" => "Music",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab" | "tgz" => "Compressed",
+        "exe" | "msi" | "apk" | "dmg" | "deb" | "rpm" | "appimage" | "msix" => "Programs",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv" | "epub" => "Documents",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => "Images",
+        _ => "Other",
+    }
 }
 
 impl Settings {
@@ -71,6 +110,13 @@ impl Settings {
         self.bridge_port = if self.bridge_port < 1024 { 17800 } else { self.bridge_port };
         if self.save_dir.trim().is_empty() {
             self.save_dir = default_download_dir();
+        }
+        self.proxy = self.proxy.trim().to_string();
+        if self.user_agent.trim().is_empty() {
+            self.user_agent = DEFAULT_UA.to_string();
+        }
+        if !matches!(self.after_done.as_str(), "none" | "open_folder" | "shutdown") {
+            self.after_done = "none".to_string();
         }
         self
     }

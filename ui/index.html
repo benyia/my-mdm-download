@@ -104,7 +104,14 @@
               <button class="seg-item active" data-filter="all">全部</button>
               <button class="seg-item" data-filter="active">下载中</button>
               <button class="seg-item" data-filter="done">已完成</button>
+              <button class="seg-item" data-filter="Video">视频</button>
+              <button class="seg-item" data-filter="Compressed">压缩包</button>
+              <button class="seg-item" data-filter="Programs">程序</button>
+              <button class="seg-item" data-filter="Documents">文档</button>
             </div>
+            <button class="btn btn-ghost sm" id="btn-pause-all" title="全部暂停">全停</button>
+            <button class="btn btn-ghost sm" id="btn-resume-all" title="全部继续">全续</button>
+            <button class="btn btn-ghost sm" id="btn-clear-done" title="清理已完成记录">清已完成</button>
             <button class="btn btn-primary" id="btn-add">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
               新建下载
@@ -196,11 +203,23 @@
               <label>全局限速 <b id="val-limit">不限</b></label>
               <input id="set-limit" type="range" min="0" max="20000" step="100" />
             </div>
+            <div class="switch-row">
+              <span>按文件类型自动分目录归档（Video / Programs / Compressed…）</span>
+              <label class="switch"><input type="checkbox" id="set-autocat" /><i></i></label>
+            </div>
+            <div class="field">
+              <label>网络代理（留空直连，支持 HTTP / SOCKS5）</label>
+              <input id="set-proxy" type="text" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7890" spellcheck="false" />
+            </div>
+            <div class="field">
+              <label>默认 User-Agent</label>
+              <input id="set-ua" type="text" spellcheck="false" />
+            </div>
           </div>
 
           <div class="glass panel">
-            <h4>浏览器接管</h4>
-            <p class="tip">开启后本机会监听一个本地端口，浏览器扩展 / 书签脚本把链接推过来就能直接进队列。</p>
+            <h4>浏览器接管与系统行为</h4>
+            <p class="tip">开启后本机会监听本地端口，浏览器扩展自动透传 Cookie/Referer 并实时嗅探 m3u8/mp4 视频流。</p>
             <div class="switch-row">
               <span>启用本地接管服务</span>
               <label class="switch"><input type="checkbox" id="set-bridge" /><i></i></label>
@@ -213,7 +232,23 @@
               </div>
             </div>
             <div class="bridge-status" id="bridge-status">未启动</div>
-            <div class="code-hint">GET http://127.0.0.1:<span id="bridge-port-hint">17800</span>/add?url=&lt;编码后的地址&gt;</div>
+            <div class="code-hint">POST/GET http://127.0.0.1:<span id="bridge-port-hint">17800</span>/add</div>
+            <div class="switch-row" style="margin-top:12px">
+              <span>关闭窗口时最小化到系统托盘</span>
+              <label class="switch"><input type="checkbox" id="set-tray" /><i></i></label>
+            </div>
+            <div class="switch-row">
+              <span>监听剪贴板下载链接（自动弹出新建）</span>
+              <label class="switch"><input type="checkbox" id="set-clipboard" /><i></i></label>
+            </div>
+            <div class="field">
+              <label>全部任务完成后动作</label>
+              <select id="set-after-done" class="select-input">
+                <option value="none">无动作</option>
+                <option value="open_folder">打开文件所在目录</option>
+                <option value="shutdown">60 秒后自动关机</option>
+              </select>
+            </div>
           </div>
         </div>
       </section>
@@ -255,11 +290,63 @@
           <input id="add-segments" type="number" min="1" max="32" value="8" />
         </div>
       </div>
-      <div class="modal-tip">支持 HTTP / HTTPS / FTP。服务器支持 Range 时自动多线程切片，不支持则单流下载。</div>
+      <div class="modal-tip">支持 HTTP / HTTPS / FTP / HLS (.m3u8)。支持 Range 自动多线程切片，m3u8 自动并发拉取并合并。</div>
+      <details class="adv-details">
+        <summary>高级选项（自定义文件名 / Referer / Cookie / User-Agent）</summary>
+        <div class="adv-grid">
+          <div class="field">
+            <label>保存文件名（可选，仅单链接生效）</label>
+            <input id="add-filename" type="text" placeholder="留空自动识别" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label>Referer（可选，解决防盗链）</label>
+            <input id="add-referer" type="text" placeholder="https://example.com/" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label>Cookie（可选，需要登录态时填写）</label>
+            <input id="add-cookie" type="text" placeholder="session=xxx; token=yyy" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label>User-Agent（可选，留空使用默认）</label>
+            <input id="add-ua" type="text" placeholder="留空使用全局默认 UA" spellcheck="false" />
+          </div>
+        </div>
+      </details>
     </div>
     <div class="modal-foot">
       <button class="btn btn-ghost" id="add-cancel">取消</button>
       <button class="btn btn-primary" id="add-confirm">开始下载</button>
+    </div>
+  </div>
+</div>
+
+<!-- 刷新下载地址弹窗（IDM 风格失效链接续传） -->
+<div class="modal-backdrop hidden" id="modal-refresh">
+  <div class="modal glass">
+    <div class="modal-head">
+      <h3>刷新下载地址（保留进度续传）</h3>
+      <button class="tb-btn" id="refresh-close">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-tip" id="refresh-task-info">任务：--</div>
+      <div class="field">
+        <label>新的有效下载地址</label>
+        <input id="refresh-url" type="text" placeholder="https://..." spellcheck="false" />
+      </div>
+      <div class="field">
+        <label>Referer（可选）</label>
+        <input id="refresh-referer" type="text" placeholder="留空沿用原值" spellcheck="false" />
+      </div>
+      <div class="field">
+        <label>Cookie（可选）</label>
+        <input id="refresh-cookie" type="text" placeholder="留空沿用原值" spellcheck="false" />
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" id="refresh-cancel">取消</button>
+      <button class="btn btn-primary" id="refresh-confirm">更新并续传</button>
     </div>
   </div>
 </div>

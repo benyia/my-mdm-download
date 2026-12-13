@@ -1,4 +1,5 @@
 pub mod ftp;
+pub mod hls;
 pub mod probe;
 
 use std::collections::HashMap;
@@ -66,43 +67,58 @@ struct Inner {
     tasks: Vec<Task>,
     progs: HashMap<String, Arc<Prog>>,
     settings: Settings,
+    client: reqwest::Client,
     dirty: bool,
 }
 
 pub struct Manager {
     pub app: AppHandle,
-    pub client: reqwest::Client,
     inner: Mutex<Inner>,
+}
+
+fn build_client(settings: &Settings) -> reqwest::Client {
+    let mut b = reqwest::Client::builder()
+        .user_agent(settings.user_agent.as_str())
+        .connect_timeout(Duration::from_secs(settings.timeout_secs.clamp(5, 120)))
+        .pool_max_idle_per_host(32);
+    if !settings.proxy.is_empty() {
+        if let Ok(p) = reqwest::Proxy::all(&settings.proxy) {
+            b = b.proxy(p);
+        }
+    }
+    b.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 impl Manager {
     pub fn new(app: AppHandle) -> Arc<Self> {
         let settings = Settings::load().normalized();
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) MDM/0.1")
-            .connect_timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(32)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = build_client(&settings);
 
         let mut tasks = store::load_tasks();
         for t in tasks.iter_mut() {
             if matches!(t.status, Status::Downloading | Status::Probing) {
                 t.status = Status::Queued;
             }
+            if t.category.is_empty() {
+                t.category = crate::settings::classify_filename(&t.name).to_string();
+            }
             t.speed = 0;
         }
 
         Arc::new(Self {
             app,
-            client,
             inner: Mutex::new(Inner {
                 tasks,
                 progs: HashMap::new(),
                 settings,
+                client,
                 dirty: false,
             }),
         })
+    }
+
+    pub async fn http_client(&self) -> reqwest::Client {
+        self.inner.lock().await.client.clone()
     }
 
     pub fn start_loops(self: &Arc<Self>) {
@@ -135,8 +151,10 @@ impl Manager {
     pub async fn apply_settings(&self, s: Settings) {
         let s = s.normalized();
         let _ = s.save();
+        let client = build_client(&s);
         let mut g = self.inner.lock().await;
         g.settings = s;
+        g.client = client;
         g.dirty = true;
     }
 
@@ -164,6 +182,8 @@ impl Manager {
             return Err("仅支持 http / https / ftp 链接".into());
         }
 
+        let is_hls = !is_ftp && (source == "hls" || hls::is_hls_url(&url));
+
         let (settings, existing) = {
             let g = self.inner.lock().await;
             let existing = g
@@ -177,15 +197,29 @@ impl Manager {
             return Ok(v);
         }
 
-        let dir = PathBuf::from(save_dir.unwrap_or_else(|| settings.save_dir.clone()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {}", e))?;
-
         let raw_name = filename
             .filter(|f| !f.trim().is_empty())
             .map(|f| probe::sanitize(&f))
-            .unwrap_or_else(|| probe::name_from_url(&url));
-        let path = unique_path(&dir, &raw_name);
+            .unwrap_or_else(|| {
+                let mut n = probe::name_from_url(&url);
+                if is_hls && n.to_ascii_lowercase().ends_with(".m3u8") {
+                    n = format!("{}.mp4", &n[..n.len() - 5]);
+                }
+                n
+            });
+        let category = if is_hls {
+            "Video".to_string()
+        } else {
+            crate::settings::classify_filename(&raw_name).to_string()
+        };
 
+        let mut dir = PathBuf::from(save_dir.clone().unwrap_or_else(|| settings.save_dir.clone()));
+        if settings.auto_categorize && save_dir.is_none() {
+            dir = dir.join(&category);
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {}", e))?;
+
+        let path = unique_path(&dir, &raw_name);
         let seg_count = segments.unwrap_or(settings.max_segments).clamp(1, 32);
 
         let task = Task {
@@ -204,10 +238,12 @@ impl Manager {
             error: None,
             created_at: now_ms(),
             finished_at: None,
-            source: source.to_string(),
+            source: if is_hls { "hls".to_string() } else { source.to_string() },
             headers,
             is_ftp,
+            is_hls,
             segment_count: seg_count,
+            category,
             speed: 0,
         };
 
@@ -254,6 +290,95 @@ impl Manager {
         }
         g.dirty = true;
         Ok(())
+    }
+
+    pub async fn pause_all(&self) -> usize {
+        let mut g = self.inner.lock().await;
+        let mut n = 0usize;
+        for p in g.progs.values() {
+            p.ctl.paused.store(true, Ordering::Relaxed);
+        }
+        for t in g.tasks.iter_mut() {
+            if matches!(t.status, Status::Downloading | Status::Probing | Status::Queued) {
+                t.status = Status::Paused;
+                t.speed = 0;
+                n += 1;
+            }
+        }
+        g.dirty = true;
+        n
+    }
+
+    pub async fn resume_all(&self) -> usize {
+        let mut g = self.inner.lock().await;
+        let mut n = 0usize;
+        let active: Vec<String> = g.progs.keys().cloned().collect();
+        for t in g.tasks.iter_mut() {
+            if matches!(t.status, Status::Paused | Status::Error) && !active.contains(&t.id) {
+                t.status = Status::Queued;
+                t.error = None;
+                n += 1;
+            }
+        }
+        g.dirty = true;
+        n
+    }
+
+    pub async fn clear_completed(&self) -> usize {
+        let mut g = self.inner.lock().await;
+        let before = g.tasks.len();
+        g.tasks.retain(|t| t.status != Status::Completed);
+        let removed = before.saturating_sub(g.tasks.len());
+        if removed > 0 {
+            g.dirty = true;
+        }
+        drop(g);
+        if removed > 0 {
+            self.persist().await;
+        }
+        removed
+    }
+
+    /// IDM 风格“刷新下载地址”：更换失效链接（及可选请求头）但保留已下载分片，直接断点续传
+    pub async fn refresh_url(
+        &self,
+        id: &str,
+        new_url: String,
+        new_headers: Vec<(String, String)>,
+    ) -> Result<TaskView, String> {
+        let new_url = new_url.trim().to_string();
+        if new_url.is_empty() {
+            return Err("新链接不能为空".into());
+        }
+        let lower = new_url.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") && !lower.starts_with("ftp://") {
+            return Err("仅支持 http / https / ftp 链接".into());
+        }
+        let mut g = self.inner.lock().await;
+        if let Some(p) = g.progs.get(id) {
+            p.ctl.paused.store(true, Ordering::Relaxed);
+        }
+        let view = if let Some(t) = g.tasks.iter_mut().find(|t| t.id == id) {
+            t.url = new_url.clone();
+            t.is_ftp = lower.starts_with("ftp://");
+            t.is_hls = !t.is_ftp && hls::is_hls_url(&new_url);
+            if !new_headers.is_empty() {
+                for (k, v) in new_headers {
+                    t.headers.retain(|(ek, _)| !ek.eq_ignore_ascii_case(&k));
+                    t.headers.push((k, v));
+                }
+            }
+            t.status = Status::Queued;
+            t.error = None;
+            t.speed = 0;
+            t.view()
+        } else {
+            return Err("任务不存在".into());
+        };
+        g.dirty = true;
+        drop(g);
+        self.persist().await;
+        Ok(view)
     }
 
     pub async fn remove(&self, id: &str, delete_file: bool) -> Result<(), String> {
@@ -364,17 +489,19 @@ impl Manager {
     // ---------------- 单任务执行 ----------------
 
     async fn run(self: Arc<Self>, id: String) {
-        let (url, path, headers, is_ftp, seg_count, total_hint, segs_hint, ranges_hint, limit_kb) = {
+        let (client, url, path, headers, is_ftp, is_hls, seg_count, total_hint, segs_hint, ranges_hint, limit_kb) = {
             let g = self.inner.lock().await;
             let t = match g.tasks.iter().find(|t| t.id == id) {
                 Some(t) => t,
                 None => return,
             };
             (
+                g.client.clone(),
                 t.url.clone(),
                 PathBuf::from(&t.save_path),
                 t.headers.clone(),
                 t.is_ftp,
+                t.is_hls,
                 t.segment_count.max(1),
                 t.total,
                 t.segments.clone(),
@@ -383,12 +510,50 @@ impl Manager {
             )
         };
 
+        if is_hls {
+            let prog = Arc::new(Prog::new(0, 0, Vec::new(), true));
+            {
+                let mut g = self.inner.lock().await;
+                g.progs.insert(id.clone(), prog.clone());
+                if let Some(t) = g.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = Status::Downloading;
+                    t.error = None;
+                }
+                g.dirty = true;
+            }
+            let hls_res = hls::download_hls(
+                client,
+                &url,
+                headers,
+                &path,
+                &id,
+                seg_count,
+                prog.clone(),
+            )
+            .await;
+            let res = match hls_res {
+                Ok(out_path) => {
+                    let mut g = self.inner.lock().await;
+                    if let Some(t) = g.tasks.iter_mut().find(|t| t.id == id) {
+                        t.save_path = out_path.to_string_lossy().to_string();
+                        if let Some(nm) = out_path.file_name() {
+                            t.name = nm.to_string_lossy().to_string();
+                        }
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            };
+            self.finish(id, res).await;
+            return;
+        }
+
         let mut total = total_hint;
         let mut ranges = ranges_hint;
         let mut probed_name: Option<String> = None;
 
         if !is_ftp && total == 0 {
-            match probe::probe(&self.client, &url, &headers).await {
+            match probe::probe(&client, &url, &headers).await {
                 Ok(p) => {
                     total = p.total;
                     ranges = p.ranges && total > 0;
@@ -475,7 +640,7 @@ impl Manager {
                 0
             };
             let ctx = Arc::new(HttpCtx {
-                client: self.client.clone(),
+                client: client.clone(),
                 url: url.clone(),
                 headers: headers.clone(),
                 file,
@@ -578,11 +743,44 @@ impl Manager {
                 }
             }
         }
+        let (all_done, after_done, last_path) = {
+            let any_pending = g.tasks.iter().any(|t| {
+                matches!(t.status, Status::Queued | Status::Probing | Status::Downloading)
+            });
+            let lp = g
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.save_path.clone())
+                .unwrap_or_default();
+            (!any_pending && completed_now, g.settings.after_done.clone(), lp)
+        };
         g.dirty = true;
         drop(g);
 
         if completed_now {
             let _ = self.app.emit("completed", &id);
+        }
+        if all_done {
+            match after_done.as_str() {
+                "open_folder" => {
+                    if !last_path.is_empty() {
+                        crate::commands::reveal(&last_path, true);
+                    }
+                }
+                "shutdown" => {
+                    let _ = self.app.emit("after-done", "shutdown");
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let _ = std::process::Command::new("shutdown")
+                            .args(["/s", "/t", "60"])
+                            .creation_flags(0x08000000)
+                            .spawn();
+                    }
+                }
+                _ => {}
+            }
         }
         self.persist().await;
     }

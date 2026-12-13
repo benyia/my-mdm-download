@@ -20,8 +20,21 @@ pub async fn add_download(
     save_dir: Option<String>,
     segments: Option<usize>,
     filename: Option<String>,
+    referer: Option<String>,
+    cookie: Option<String>,
+    user_agent: Option<String>,
 ) -> Result<TaskView, String> {
-    mgr.add(url, save_dir, segments, filename, "manual", Vec::new())
+    let mut headers = Vec::new();
+    if let Some(r) = referer.filter(|s| !s.trim().is_empty()) {
+        headers.push(("Referer".into(), r.trim().to_string()));
+    }
+    if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
+        headers.push(("Cookie".into(), c.trim().to_string()));
+    }
+    if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
+        headers.push(("User-Agent".into(), ua.trim().to_string()));
+    }
+    mgr.add(url, save_dir, segments, filename, "manual", headers)
         .await
 }
 
@@ -58,14 +71,60 @@ pub async fn resume_task(mgr: State<'_, Arc<Manager>>, id: String) -> Result<(),
 }
 
 #[tauri::command]
+pub async fn pause_all(mgr: State<'_, Arc<Manager>>) -> Result<usize, String> {
+    Ok(mgr.pause_all().await)
+}
+
+#[tauri::command]
+pub async fn resume_all(mgr: State<'_, Arc<Manager>>) -> Result<usize, String> {
+    Ok(mgr.resume_all().await)
+}
+
+#[tauri::command]
+pub async fn clear_completed(mgr: State<'_, Arc<Manager>>) -> Result<usize, String> {
+    Ok(mgr.clear_completed().await)
+}
+
+#[tauri::command]
+pub async fn refresh_task_url(
+    mgr: State<'_, Arc<Manager>>,
+    id: String,
+    new_url: String,
+    referer: Option<String>,
+    cookie: Option<String>,
+) -> Result<TaskView, String> {
+    let mut headers = Vec::new();
+    if let Some(r) = referer.filter(|s| !s.trim().is_empty()) {
+        headers.push(("Referer".into(), r.trim().to_string()));
+    }
+    if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
+        headers.push(("Cookie".into(), c.trim().to_string()));
+    }
+    mgr.refresh_url(&id, new_url, headers).await
+}
+
+#[tauri::command]
 pub async fn remove_task(mgr: State<'_, Arc<Manager>>, id: String, delete_file: bool) -> Result<(), String> {
     mgr.remove(&id, delete_file).await
 }
 
+/// 打开任务所在的文件夹并定位选中该文件
 #[tauri::command]
 pub async fn open_task(mgr: State<'_, Arc<Manager>>, id: String) -> Result<(), String> {
     let tasks = mgr.snapshot().await;
     let t = tasks.into_iter().find(|t| t.id == id).ok_or("任务不存在")?;
+    reveal(&t.save_path, true);
+    Ok(())
+}
+
+/// 直接使用系统默认程序打开已下载的文件
+#[tauri::command]
+pub async fn open_file(mgr: State<'_, Arc<Manager>>, id: String) -> Result<(), String> {
+    let tasks = mgr.snapshot().await;
+    let t = tasks.into_iter().find(|t| t.id == id).ok_or("任务不存在")?;
+    if !std::path::Path::new(&t.save_path).exists() {
+        return Err("文件不存在或已被移动".into());
+    }
     reveal(&t.save_path, false);
     Ok(())
 }
@@ -95,7 +154,8 @@ pub async fn set_settings(mgr: State<'_, Arc<Manager>>, settings: Settings) -> R
 
 #[tauri::command]
 pub async fn scrape_page(mgr: State<'_, Arc<Manager>>, url: String, filter: String) -> Result<Vec<ScrapedItem>, String> {
-    crate::scrape::scrape(&mgr.client, &url, &filter)
+    let client = mgr.http_client().await;
+    crate::scrape::scrape(&client, &url, &filter)
         .await
         .map_err(|e| e.to_string())
 }
@@ -139,16 +199,26 @@ pub fn default_dir() -> String {
     crate::settings::default_download_dir()
 }
 
-fn reveal(path: &str, select: bool) {
+pub fn reveal(path: &str, select: bool) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(if select {
-                format!("/select,\"{}\"", path)
+        use std::path::Path;
+        let normalized = path.replace('/', "\\");
+        let p = Path::new(&normalized);
+        let raw = if select {
+            if p.exists() {
+                format!("/select,\"{}\"", normalized)
+            } else if let Some(parent) = p.parent().filter(|d| d.exists()) {
+                format!("\"{}\"", parent.to_string_lossy())
             } else {
-                format!("\"{}\"", path)
-            })
+                format!("\"{}\"", normalized)
+            }
+        } else {
+            format!("\"{}\"", normalized)
+        };
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(raw)
             .creation_flags(0x08000000)
             .spawn();
     }
@@ -164,6 +234,7 @@ pub async fn pick_directory(current: Option<String>) -> Result<Option<String>, S
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let cur = current.unwrap_or_default().replace('\'', "");
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms | Out-Null; \
              $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
@@ -171,9 +242,7 @@ pub async fn pick_directory(current: Option<String>) -> Result<Option<String>, S
              $d.ShowNewFolderButton = $true; \
              if ('{}' -ne '' -and (Test-Path '{}')) {{ $d.SelectedPath = '{}' }}; \
              if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}",
-            current.clone().unwrap_or_default().replace('\'', ""),
-            current.clone().unwrap_or_default().replace('\'', ""),
-            current.clone().unwrap_or_default().replace('\'', "")
+            cur, cur, cur
         );
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
