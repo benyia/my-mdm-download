@@ -192,11 +192,13 @@ pub async fn download_hls(
 
     // 检查已下载的分片（支持暂停续传）
     let mut already_bytes: u64 = 0;
+    let mut already_done_segs: usize = 0;
     for idx in 0..urls.len() {
         let seg_file = tmp_dir.join(format!("{:06}.seg", idx));
         if let Ok(meta) = std::fs::metadata(&seg_file) {
             if meta.len() > 0 {
                 already_bytes += meta.len();
+                already_done_segs += 1;
                 let slot = (idx as u64 / per_slot.max(1)) as usize;
                 if let Ok(mut s) = prog.segs.lock() {
                     if let Some(x) = s.get_mut(slot) {
@@ -208,8 +210,13 @@ pub async fn download_hls(
     }
     prog.downloaded.store(already_bytes, Ordering::Relaxed);
     prog.prev.store(already_bytes, Ordering::Relaxed);
+    if already_done_segs > 0 {
+        let est = (already_bytes as u128 * total_segs as u128 / already_done_segs as u128) as u64;
+        prog.total.store(est.max(already_bytes), Ordering::Relaxed);
+    }
 
     let next_idx = Arc::new(AtomicUsize::new(0));
+    let done_segs_counter = Arc::new(AtomicUsize::new(already_done_segs));
     let urls = Arc::new(urls);
     let headers = Arc::new(headers);
     let tmp_dir_arc = Arc::new(tmp_dir.clone());
@@ -222,6 +229,7 @@ pub async fn download_hls(
         let hdrs = headers.clone();
         let dir = tmp_dir_arc.clone();
         let idx_counter = next_idx.clone();
+        let done_counter = done_segs_counter.clone();
         let p = prog.clone();
         handles.push(tokio::spawn(async move {
             loop {
@@ -256,7 +264,10 @@ pub async fn download_hls(
                                 let part_file = dir.join(format!("{:06}.part", idx));
                                 std::fs::write(&part_file, &bytes)?;
                                 std::fs::rename(&part_file, &seg_file)?;
-                                p.downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                                let cur_bytes = p.downloaded.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
+                                let done_now = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                let est = (cur_bytes as u128 * total_segs as u128 / done_now as u128) as u64;
+                                p.total.store(est.max(cur_bytes), Ordering::Relaxed);
                                 let slot = (idx as u64 / per_slot.max(1)) as usize;
                                 if let Ok(mut s) = p.segs.lock() {
                                     if let Some(x) = s.get_mut(slot) {

@@ -355,6 +355,94 @@
   </div>
 </div>
 
+<!-- IDM 风格实时下载详情面板 -->
+<div class="modal-backdrop hidden" id="modal-detail">
+  <div class="modal glass detail-modal">
+    <div class="modal-head">
+      <h3 id="detail-title">下载详情</h3>
+      <button class="tb-btn" id="detail-close">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="detail-tabs" id="detail-tabs">
+      <button class="d-tab active" data-dtab="status">下载状态</button>
+      <button class="d-tab" data-dtab="limit">速度限制</button>
+      <button class="d-tab" data-dtab="done">下载完成选项</button>
+    </div>
+
+    <!-- Tab 1: 下载状态 -->
+    <div class="detail-pane" id="dpane-status">
+      <div class="detail-url" id="detail-url">--</div>
+      <div class="detail-kv">
+        <div class="kv-row"><span>下载状态</span><b class="kv-accent" id="d-status">--</b></div>
+        <div class="kv-row"><span>文件大小</span><b id="d-size">--</b></div>
+        <div class="kv-row"><span>持续时间</span><b id="d-elapsed">--</b></div>
+        <div class="kv-row"><span>已经下载</span><b id="d-downloaded">--</b></div>
+        <div class="kv-row"><span>传输速度</span><b id="d-speed">--</b></div>
+        <div class="kv-row"><span>剩余时间</span><b id="d-eta">--</b></div>
+        <div class="kv-row"><span>能否续传</span><b id="d-resume">--</b></div>
+      </div>
+
+      <div class="detail-bar-wrap">
+        <div class="detail-bar"><div class="detail-bar-fill" id="d-bar-fill"></div></div>
+      </div>
+
+      <div class="detail-controls">
+        <button class="btn btn-ghost sm" id="d-toggle-threads">&lt;&lt; 隐藏细节</button>
+        <div class="grow"></div>
+        <button class="btn btn-ghost sm" id="d-open-folder">打开文件夹</button>
+        <button class="btn btn-primary sm" id="d-pause-resume">暂停</button>
+        <button class="btn btn-ghost sm" id="d-close-btn">关闭</button>
+      </div>
+
+      <div class="detail-threads" id="d-threads-box">
+        <div class="threads-caption">各线程的起始位置以及下载进度</div>
+        <div class="detail-segs" id="d-segs-bar"></div>
+        <div class="threads-table-wrap">
+          <table class="threads-table">
+            <thead>
+              <tr><th style="width:44px">N.</th><th style="width:120px">已经下载</th><th style="width:76px">进度</th><th>信息</th></tr>
+            </thead>
+            <tbody id="d-threads-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 速度限制 -->
+    <div class="detail-pane hidden" id="dpane-limit">
+      <div class="switch-row">
+        <span>启用下载速度限制</span>
+        <label class="switch"><input type="checkbox" id="d-limit-on" /><i></i></label>
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label>最大下载速度（KB/s，0 表示不限）</label>
+        <div class="input-btn">
+          <input id="d-limit-kb" type="number" min="0" max="100000" step="100" value="0" />
+          <button class="btn btn-primary sm" id="d-limit-apply">应用限速</button>
+        </div>
+      </div>
+      <p class="tip" style="margin-top:10px">限速将同步写入全局设置，新任务或继续下载后按此速率执行。</p>
+    </div>
+
+    <!-- Tab 3: 下载完成选项 -->
+    <div class="detail-pane hidden" id="dpane-done">
+      <div class="field">
+        <label>全部任务下载完成后执行</label>
+        <select id="d-after-done" class="select-input">
+          <option value="none">无动作</option>
+          <option value="open_folder">打开文件所在文件夹</option>
+          <option value="shutdown">60 秒后自动关机</option>
+        </select>
+      </div>
+      <div style="margin-top:12px;display:flex;justify-content:flex-end">
+        <button class="btn btn-primary sm" id="d-done-apply">保存完成动作</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toast-wrap"></div>
 
 <script src="app.js"></script>

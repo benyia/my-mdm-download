@@ -91,6 +91,7 @@ const ICONS = {
   folder: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   openFile: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>',
   link: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+  detail: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h4"/></svg>',
   trash: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/></svg>',
   retry: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>',
 };
@@ -114,6 +115,7 @@ function createNode(t) {
       <div class="task-pct"></div>
       <div class="task-actions">
         <button class="icon-btn" data-act="toggle" title="暂停/继续"></button>
+        <button class="icon-btn" data-act="detail" title="下载详情面板（线程进度/剩余时间）">${ICONS.detail}</button>
         <button class="icon-btn hidden" data-act="refreshUrl" title="刷新下载地址（失效续传）">${ICONS.link}</button>
         <button class="icon-btn hidden" data-act="openFile" title="打开文件">${ICONS.openFile}</button>
         <button class="icon-btn" data-act="open" title="打开所在文件夹">${ICONS.folder}</button>
@@ -234,6 +236,10 @@ function renderTasks() {
       el = createNode(t);
       state.nodes.set(t.id, el);
       el.addEventListener('click', onTaskAction);
+      el.addEventListener('dblclick', (e) => {
+        if (e.target.closest('[data-act]')) return;
+        openDetailModal(t.id);
+      });
     }
     updateNode(el, t);
     if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
@@ -248,6 +254,7 @@ function renderTasks() {
 
   $('#empty-state').classList.toggle('hidden', shown.length > 0);
   renderStats();
+  renderDetailModal();
 }
 
 function renderStats() {
@@ -307,6 +314,8 @@ async function onTaskAction(e) {
       }
     } else if (act === 'open') {
       await invoke('open_task', { id });
+    } else if (act === 'detail') {
+      openDetailModal(id);
     } else if (act === 'openFile') {
       await invoke('open_file', { id });
     } else if (act === 'refreshUrl') {
@@ -358,6 +367,98 @@ async function initEvents() {
       toast('全部任务已完成，系统将在 60 秒后关机（cmd 运行 shutdown /a 可取消）', 'err');
     }
   });
+}
+
+/* ---------------- IDM 风格下载详情面板 ---------------- */
+
+let detailTaskId = null;
+let detailShowThreads = true;
+
+function openDetailModal(id) {
+  detailTaskId = id;
+  const s = state.settings || {};
+  if ($('#d-limit-on')) $('#d-limit-on').checked = (s.speedLimitKb || 0) > 0;
+  if ($('#d-limit-kb')) $('#d-limit-kb').value = s.speedLimitKb || 0;
+  if ($('#d-after-done')) $('#d-after-done').value = s.afterDone || 'none';
+  $('#modal-detail').classList.remove('hidden');
+  renderDetailModal();
+}
+
+function closeDetailModal() {
+  detailTaskId = null;
+  $('#modal-detail').classList.add('hidden');
+}
+
+function renderDetailModal() {
+  if (!detailTaskId || $('#modal-detail').classList.contains('hidden')) return;
+  const t = state.tasks.find((x) => x.id === detailTaskId);
+  if (!t) {
+    closeDetailModal();
+    return;
+  }
+
+  const pct = t.status === 'completed' ? 100 : Math.max(0, Math.min(100, (t.progress || 0) * 100));
+  $('#detail-title').textContent = `${pct.toFixed(0)}% ${t.name}`;
+  $('#detail-url').textContent = t.url;
+  $('#detail-url').title = t.url;
+
+  const statusMap = {
+    queued: '排队等待中…',
+    probing: '正在连接并解析链接…',
+    downloading: '正在接收数据…',
+    paused: '已暂停',
+    completed: '下载完成',
+    error: '失败：' + (t.error || '未知错误'),
+  };
+  $('#d-status').textContent = statusMap[t.status] || t.status;
+  $('#d-size').textContent = t.total ? fmtBytes(t.total) : '未知';
+
+  const durMs = t.elapsedMs > 0
+    ? t.elapsedMs
+    : (t.finishedAt && t.createdAt && t.finishedAt > t.createdAt ? t.finishedAt - t.createdAt : 0);
+  $('#d-elapsed').textContent = durMs > 0 ? fmtDuration(durMs) : '--';
+  $('#d-downloaded').textContent = `${fmtBytes(t.downloaded)} (${pct.toFixed(2)} %)`;
+  $('#d-speed').textContent = t.status === 'downloading' ? fmtSpeed(t.speed) : '0 B/s';
+  $('#d-eta').textContent = t.status === 'completed'
+    ? '0 秒'
+    : (t.status === 'downloading' && t.eta ? fmtEta(t.eta) : '--');
+  $('#d-resume').textContent = t.supportsRanges || t.isHls ? '能够' : '不支持';
+  $('#d-bar-fill').style.width = pct.toFixed(2) + '%';
+
+  const running = ['downloading', 'probing', 'queued'].includes(t.status);
+  $('#d-pause-resume').textContent = running ? '暂停' : (t.status === 'completed' ? '重新下载' : '继续');
+
+  // 线程进度条与列表
+  const segList = t.segments || [];
+  const segsBar = $('#d-segs-bar');
+  if (segsBar.children.length !== Math.max(1, segList.length)) {
+    const count = Math.max(1, segList.length);
+    segsBar.innerHTML = Array.from({ length: count }, () => '<i><b></b></i>').join('');
+  }
+  const tbody = $('#d-threads-body');
+  if (!segList.length) {
+    segsBar.children[0].firstElementChild.style.width = pct.toFixed(1) + '%';
+    tbody.innerHTML = `<tr><td>1</td><td>${fmtBytes(t.downloaded)}</td><td>${pct.toFixed(1)}%</td><td>${escapeHtml(statusMap[t.status] || '')}</td></tr>`;
+  } else {
+    const rows = [];
+    segList.forEach((s, i) => {
+      const len = s.end >= s.start ? (s.end - s.start + 1) : 0;
+      const sp = len > 0 ? Math.min(1, s.downloaded / len) : (t.status === 'completed' ? 1 : 0);
+      const bar = segsBar.children[i]?.firstElementChild;
+      if (bar) bar.style.width = (sp * 100).toFixed(1) + '%';
+      const done = sp >= 0.999 || t.status === 'completed';
+      const info = done
+        ? '已完成'
+        : t.status === 'downloading'
+          ? (s.downloaded > 0 ? '正在接收数据…' : '正在连接…')
+          : t.status === 'paused'
+            ? '已暂停'
+            : (statusMap[t.status] || '');
+      const dlText = t.isHls ? `${s.downloaded} / ${len} 片` : fmtBytes(s.downloaded);
+      rows.push(`<tr><td>${i + 1}</td><td>${dlText}</td><td>${(sp * 100).toFixed(1)}%</td><td>${escapeHtml(info)}</td></tr>`);
+    });
+    tbody.innerHTML = rows.join('');
+  }
 }
 
 /* ---------------- 刷新下载地址 ---------------- */
@@ -633,6 +734,60 @@ function bindUI() {
   $('#modal-refresh')?.addEventListener('click', (e) => {
     if (e.target.id === 'modal-refresh') closeRefreshModal();
   });
+
+  // IDM 下载详情面板交互
+  $('#detail-close')?.addEventListener('click', closeDetailModal);
+  $('#d-close-btn')?.addEventListener('click', closeDetailModal);
+  $('#modal-detail')?.addEventListener('click', (e) => {
+    if (e.target.id === 'modal-detail') closeDetailModal();
+  });
+  $$('#detail-tabs .d-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      $$('#detail-tabs .d-tab').forEach((x) => x.classList.remove('active'));
+      tab.classList.add('active');
+      const k = tab.dataset.dtab;
+      ['status', 'limit', 'done'].forEach((p) => {
+        $('#dpane-' + p)?.classList.toggle('hidden', p !== k);
+      });
+    });
+  });
+  $('#d-toggle-threads')?.addEventListener('click', () => {
+    detailShowThreads = !detailShowThreads;
+    $('#d-threads-box')?.classList.toggle('hidden', !detailShowThreads);
+    $('#d-toggle-threads').textContent = detailShowThreads ? '<< 隐藏细节' : '展开细节 >>';
+  });
+  $('#d-open-folder')?.addEventListener('click', async () => {
+    if (detailTaskId) await invoke('open_task', { id: detailTaskId });
+  });
+  $('#d-pause-resume')?.addEventListener('click', async () => {
+    if (!detailTaskId) return;
+    const t = state.tasks.find((x) => x.id === detailTaskId);
+    if (!t) return;
+    if (['downloading', 'probing', 'queued'].includes(t.status)) {
+      await invoke('pause_task', { id: detailTaskId });
+    } else {
+      await invoke('resume_task', { id: detailTaskId });
+    }
+  });
+  $('#d-limit-apply')?.addEventListener('click', async () => {
+    const on = $('#d-limit-on')?.checked;
+    const kb = on ? (parseInt($('#d-limit-kb')?.value, 10) || 0) : 0;
+    const next = { ...(state.settings || {}), speedLimitKb: kb };
+    try {
+      state.settings = await invoke('set_settings', { settings: next });
+      await loadSettings();
+      toast(kb > 0 ? `已限速 ${kb} KB/s` : '已取消限速', 'ok');
+    } catch (e) { toast(String(e), 'err'); }
+  });
+  $('#d-done-apply')?.addEventListener('click', async () => {
+    const act = $('#d-after-done')?.value || 'none';
+    const next = { ...(state.settings || {}), afterDone: act };
+    try {
+      state.settings = await invoke('set_settings', { settings: next });
+      await loadSettings();
+      toast('已完成动作已保存', 'ok');
+    } catch (e) { toast(String(e), 'err'); }
+  });
   $('#modal-close').addEventListener('click', closeAdd);
   $('#add-cancel').addEventListener('click', closeAdd);
   $('#add-confirm').addEventListener('click', submitAdd);
@@ -697,7 +852,11 @@ function bindUI() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#modal-add').classList.contains('hidden')) closeAdd();
+    if (e.key === 'Escape') {
+      if (!$('#modal-add').classList.contains('hidden')) closeAdd();
+      if (!$('#modal-refresh').classList.contains('hidden')) closeRefreshModal();
+      if (!$('#modal-detail').classList.contains('hidden')) closeDetailModal();
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
       e.preventDefault();
       openAdd();
