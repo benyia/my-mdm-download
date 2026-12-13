@@ -489,7 +489,7 @@ async function addScraped() {
   try {
     const n = await invoke('add_batch', {
       urls: checked.map((c) => c.url),
-      saveDir: state.settings ? state.settings.saveDir : null,
+      saveDir: null,
       segments: state.settings ? state.settings.maxSegments : 8,
       source: 'scrape',
     });

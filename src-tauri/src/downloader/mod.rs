@@ -213,8 +213,20 @@ impl Manager {
             crate::settings::classify_filename(&raw_name).to_string()
         };
 
-        let mut dir = PathBuf::from(save_dir.clone().unwrap_or_else(|| settings.save_dir.clone()));
-        if settings.auto_categorize && save_dir.is_none() {
+        let is_default_dir = match save_dir.as_deref() {
+            None => true,
+            Some(d) => {
+                let a = d.trim().trim_end_matches(&['\\', '/'][..]);
+                let b = settings.save_dir.trim().trim_end_matches(&['\\', '/'][..]);
+                a.is_empty() || a.eq_ignore_ascii_case(b)
+            }
+        };
+        let mut dir = PathBuf::from(if is_default_dir {
+            settings.save_dir.clone()
+        } else {
+            save_dir.clone().unwrap()
+        });
+        if settings.auto_categorize && is_default_dir {
             dir = dir.join(&category);
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {}", e))?;
@@ -575,14 +587,26 @@ impl Manager {
             segs = build_segments(total, seg_count);
         }
 
-        // 探测到更准确的文件名时改名
+        // 探测到更准确的文件名时改名（开启自动分类时同步更新分类子目录）
         let mut final_path = path.clone();
+        let mut new_cat: Option<String> = None;
         if let Some(nm) = probed_name {
             if !nm.is_empty() {
                 let cur = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 if nm != cur {
-                    let np = dest_sibling(&path, &nm);
-                    final_path = np;
+                    let cat = crate::settings::classify_filename(&nm).to_string();
+                    let (auto_cat, root_dir) = {
+                        let g = self.inner.lock().await;
+                        (g.settings.auto_categorize, PathBuf::from(&g.settings.save_dir))
+                    };
+                    if auto_cat && path.starts_with(&root_dir) {
+                        let cat_dir = root_dir.join(&cat);
+                        let _ = std::fs::create_dir_all(&cat_dir);
+                        final_path = unique_path(&cat_dir, &nm);
+                    } else {
+                        final_path = dest_sibling(&path, &nm);
+                    }
+                    new_cat = Some(cat);
                 }
             }
         }
@@ -619,6 +643,9 @@ impl Manager {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| t.name.clone());
                     t.save_path = final_path.to_string_lossy().to_string();
+                    if let Some(c) = new_cat {
+                        t.category = c;
+                    }
                 }
             }
             g.dirty = true;

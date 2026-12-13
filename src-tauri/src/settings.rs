@@ -42,7 +42,7 @@ impl Default for Settings {
             bridge_enabled: true,
             bridge_port: 17800,
             timeout_secs: 30,
-            auto_categorize: false,
+            auto_categorize: true,
             proxy: String::new(),
             user_agent: DEFAULT_UA.to_string(),
             minimize_to_tray: true,
