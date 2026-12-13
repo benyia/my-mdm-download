@@ -1,0 +1,61 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build release
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Package release zip and extension zip
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if (-not $tag -or -not $tag.StartsWith("v")) { $tag = "v0.2.0" }
+          $ver = $tag.TrimStart("v")
+          $extZip = "mdm-extension-$ver.zip"
+          $stage = "mdm-$ver-windows-x64"
+          $relZip = "$stage.zip"
+
+          Compress-Archive -Path "extension\*" -DestinationPath $extZip -Force
+
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "src-tauri\target\release\mdm.exe" "$stage\mdm.exe"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+          Copy-Item $extZip "$stage\$extZip"
+          $dll = Get-ChildItem -Path "src-tauri\target\release" -Filter "WebView2Loader.dll" -Recurse | Select-Object -First 1
+          if ($dll) { Copy-Item $dll.FullName "$stage\WebView2Loader.dll" }
+
+          Compress-Archive -Path $stage -DestinationPath $relZip -Force
+          echo "REL_ZIP=$relZip" >> $env:GITHUB_ENV
+          echo "EXT_ZIP=$extZip" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ env.REL_ZIP }}
+            ${{ env.EXT_ZIP }}
