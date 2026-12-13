@@ -68,6 +68,9 @@ pub struct Task {
     pub segment_count: usize,
     #[serde(default)]
     pub category: String,
+    /// 累计下载用时（毫秒）
+    #[serde(default)]
+    pub elapsed_ms: u64,
     /// 实时速度（字节/秒），只在内存里，不落盘
     #[serde(skip)]
     pub speed: u64,
@@ -116,6 +119,7 @@ impl Task {
             source: self.source.clone(),
             is_hls: self.is_hls,
             category: cat,
+            elapsed_ms: self.elapsed_ms,
         }
     }
 }
@@ -142,6 +146,7 @@ pub struct TaskView {
     pub source: String,
     pub is_hls: bool,
     pub category: String,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

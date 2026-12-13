@@ -45,6 +45,15 @@ function fmtEta(sec) {
   return Math.floor(sec / 3600) + ' 时 ' + Math.floor((sec % 3600) / 60) + ' 分';
 }
 
+function fmtDuration(ms) {
+  if (!ms || ms <= 0 || !isFinite(ms)) return '';
+  if (ms < 1000) return (ms / 1000).toFixed(1) + ' 秒';
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return sec + ' 秒';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒';
+  return Math.floor(sec / 3600) + ' 时 ' + Math.floor((sec % 3600) / 60) + ' 分';
+}
+
 function extOf(name) {
   const i = name.lastIndexOf('.');
   return i > 0 ? name.slice(i + 1).toUpperCase().slice(0, 4) : 'FILE';
@@ -142,14 +151,25 @@ function updateNode(el, t) {
   if (status === 'error') {
     metaText = '失败：' + (t.error || '未知错误');
   } else if (status === 'completed') {
-    metaText = `${fmtBytes(t.total)} · 已完成`;
+    const durMs = t.elapsedMs > 0
+      ? t.elapsedMs
+      : (t.finishedAt && t.createdAt && t.finishedAt > t.createdAt ? t.finishedAt - t.createdAt : 0);
+    const durStr = durMs > 0 ? ` · 用时 ${fmtDuration(durMs)}` : '';
+    metaText = `${fmtBytes(t.total)} · 已完成${durStr}`;
   } else if (status === 'paused') {
-    metaText = `${fmtBytes(t.downloaded)} / ${t.total ? fmtBytes(t.total) : '未知'} · 已暂停`;
+    const durStr = t.elapsedMs > 0 ? ` · 已用时 ${fmtDuration(t.elapsedMs)}` : '';
+    metaText = `${fmtBytes(t.downloaded)} / ${t.total ? fmtBytes(t.total) : '未知'} · 已暂停${durStr}`;
   } else if (status === 'queued' || status === 'probing') {
     metaText = status === 'probing' ? '解析链接中…' : '排队中…';
   } else {
     const rest = t.eta ? `剩余 ${fmtEta(t.eta)}` : '';
-    metaText = `${fmtBytes(t.downloaded)} / ${t.total ? fmtBytes(t.total) : '未知'} · ${fmtSpeed(t.speed)}${rest ? ' · ' + rest : ''}`;
+    const dur = t.elapsedMs >= 1000 ? `已用时 ${fmtDuration(t.elapsedMs)}` : '';
+    metaText = [
+      `${fmtBytes(t.downloaded)} / ${t.total ? fmtBytes(t.total) : '未知'}`,
+      fmtSpeed(t.speed),
+      dur,
+      rest,
+    ].filter(Boolean).join(' · ');
   }
   if (meta.textContent !== metaText) meta.textContent = metaText;
 
@@ -522,6 +542,7 @@ async function loadSettings() {
   if ($('#set-autocat')) $('#set-autocat').checked = !!s.autoCategorize;
   if ($('#set-proxy')) $('#set-proxy').value = s.proxy || '';
   if ($('#set-ua')) $('#set-ua').value = s.userAgent || '';
+  if ($('#set-autostart')) $('#set-autostart').checked = !!s.autoStart;
   if ($('#set-tray')) $('#set-tray').checked = s.minimizeToTray !== false;
   if ($('#set-clipboard')) $('#set-clipboard').checked = !!s.clipboardWatch;
   if ($('#set-after-done')) $('#set-after-done').value = s.afterDone || 'none';
@@ -543,6 +564,7 @@ async function saveSettings() {
     minimizeToTray: !!$('#set-tray')?.checked,
     clipboardWatch: !!$('#set-clipboard')?.checked,
     afterDone: $('#set-after-done')?.value || 'none',
+    autoStart: !!$('#set-autostart')?.checked,
   };
   try {
     state.settings = await invoke('set_settings', { settings });

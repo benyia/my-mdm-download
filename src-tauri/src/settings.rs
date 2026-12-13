@@ -30,6 +30,8 @@ pub struct Settings {
     pub clipboard_watch: bool,
     /// 全部下载完成后动作：none | open_folder | shutdown
     pub after_done: String,
+    /// 开机自动启动（Windows HKCU\Software\Microsoft\Windows\CurrentVersion\Run）
+    pub auto_start: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             minimize_to_tray: true,
             clipboard_watch: false,
             after_done: "none".to_string(),
+            auto_start: false,
         }
     }
 }
@@ -119,5 +122,33 @@ impl Settings {
             self.after_done = "none".to_string();
         }
         self
+    }
+}
+
+/// 写入或删除 Windows 当前用户的开机自启注册表项（无需管理员权限）
+pub fn apply_auto_start(enabled: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE_NAME: &str = "MDM";
+        if enabled {
+            if let Ok(exe) = std::env::current_exe() {
+                let cmd_val = format!("\"{}\"", exe.to_string_lossy());
+                let _ = std::process::Command::new("reg")
+                    .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+                    .creation_flags(0x08000000)
+                    .status();
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+                .creation_flags(0x08000000)
+                .status();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
     }
 }

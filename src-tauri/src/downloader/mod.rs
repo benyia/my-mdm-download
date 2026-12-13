@@ -151,6 +151,7 @@ impl Manager {
     pub async fn apply_settings(&self, s: Settings) {
         let s = s.normalized();
         let _ = s.save();
+        crate::settings::apply_auto_start(s.auto_start);
         let client = build_client(&s);
         let mut g = self.inner.lock().await;
         g.settings = s;
@@ -256,6 +257,7 @@ impl Manager {
             is_hls,
             segment_count: seg_count,
             category,
+            elapsed_ms: 0,
             speed: 0,
         };
 
@@ -296,6 +298,8 @@ impl Manager {
             } else if t.status == Status::Completed {
                 t.status = Status::Queued;
                 t.downloaded = 0;
+                t.elapsed_ms = 0;
+                t.finished_at = None;
                 t.segments.clear();
                 let _ = std::fs::remove_file(&t.save_path);
             }
@@ -477,6 +481,9 @@ impl Manager {
 
                         t.speed = smooth as u64;
                         t.downloaded = cur;
+                        if t.status == Status::Downloading {
+                            t.elapsed_ms = t.elapsed_ms.saturating_add(250);
+                        }
                         let pt = p.total.load(Ordering::Relaxed);
                         if pt > 0 {
                             t.total = pt;
